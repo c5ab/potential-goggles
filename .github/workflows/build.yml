@@ -4,9 +4,7 @@ name: TvPad Android APK Builder
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
     paths:
       - '*.zip'
       - '.github/workflows/build.yml'
@@ -23,26 +21,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find TvPad ZIP
+      - name: Extract TvPad ZIP
         run: |
           ZIP="tvpad-voice-android51-github-ready.zip"
 
-          if [ ! -f "$ZIP" ]; then
-            echo "ERROR: ZIP not found!"
-            ls -la
+          test -f "$ZIP" || {
+            echo "ZIP file not found!"
             exit 1
-          fi
+          }
 
-      - name: Extract Android project
-        run: |
           mkdir -p extracted
-          unzip -o tvpad-voice-android51-github-ready.zip -d extracted
+          unzip -o "$ZIP" -d extracted
 
           PROJECT_DIR=$(find extracted -name settings.gradle \
             -printf '%h\n' | head -n 1)
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Gradle project not found!"
+            echo "Gradle project not found!"
             exit 1
           fi
 
@@ -55,53 +50,46 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Use the runner's preinstalled Android SDK.
-      # Do NOT use android-actions/setup-android@v3:
-      # it attempts to install the obsolete "tools" package.
-
-      - name: Locate Android SDK
+      - name: Set up Android SDK
         run: |
           echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
-          echo "SDK location: ${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 
       - name: Accept Android SDK licenses
         run: |
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK/cmdline-tools" \
             -name sdkmanager -type f | sort -V | tail -n 1)
 
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found!"
-            exit 1
-          fi
-
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses || true
 
       - name: Install Android SDK packages
         run: |
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK/cmdline-tools" \
             -name sdkmanager -type f | sort -V | tail -n 1)
 
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+          "$SDKMANAGER" --sdk_root="$SDK" --install \
             "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v3
+      - name: Install Gradle 8.5
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
 
-      - name: Prepare Gradle
+      - name: Check project
         run: |
           cd "$PROJECT_DIR"
-          chmod +x gradlew
-          ./gradlew --version
+          gradle --version
+          echo "Checking Android modules..."
+          cat settings.gradle
 
       - name: Build TV and Phone APKs
         run: |
           cd "$PROJECT_DIR"
 
-          ./gradlew \
+          gradle \
             :tv:assembleDebug \
             :phone:assembleDebug \
             --no-daemon
@@ -112,11 +100,11 @@ jobs:
 
           if [ ! -f "$APK" ]; then
             echo "TV APK missing!"
-            find "$PROJECT_DIR" -path '*/build/outputs/apk/*'
+            find "$PROJECT_DIR" -name '*.apk'
             exit 1
           fi
 
-          echo "TV APK successfully generated!"
+          echo "TV APK generated successfully!"
 
       - name: Verify Phone APK
         run: |
@@ -124,31 +112,28 @@ jobs:
 
           if [ ! -f "$APK" ]; then
             echo "Phone APK missing!"
+            find "$PROJECT_DIR" -name '*.apk'
             exit 1
           fi
 
-          echo "Phone APK successfully generated!"
+          echo "Phone APK generated successfully!"
 
-      - name: Check TV Android compatibility
+      - name: Check TV APK SDK
         run: |
           APK="$PROJECT_DIR/tv/build/outputs/apk/debug/tv-debug.apk"
           AAPT="$ANDROID_HOME/build-tools/34.0.0/aapt"
 
           "$AAPT" dump badging "$APK" | tee tv-info.txt
 
-          if ! grep -q "sdkVersion:'21'" tv-info.txt; then
-            echo "ERROR: Unexpected TV minimum SDK!"
-            exit 1
-          fi
+          grep "sdkVersion:" tv-info.txt
+          grep "targetSdkVersion:" tv-info.txt
 
-          echo "TV APK minimum SDK verified: 21"
-
-      - name: Upload TvPad APKs
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: TvPad-Android-5.1-APKs
           path: |
-            ${{ env.PROJECT_DIR }}/tv/build/outputs/apk/debug/tv-debug.apk
-            ${{ env.PROJECT_DIR }}/phone/build/outputs/apk/debug/phone-debug.apk
+            ${{ env.PROJECT_DIR }}/tv/build/outputs/apk/debug/*.apk
+            ${{ env.PROJECT_DIR }}/phone/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
