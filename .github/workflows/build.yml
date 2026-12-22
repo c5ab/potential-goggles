@@ -1,0 +1,102 @@
+
+name: TvPad Android APK Builder
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - '*.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find TvPad ZIP
+        id: zip
+        run: |
+          ZIP="tvpad-voice-android51-github-ready.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: $ZIP not found!"
+            exit 1
+          fi
+
+          echo "Found $ZIP"
+
+      - name: Extract Android project
+        run: |
+          mkdir -p extracted
+          unzip -o tvpad-voice-android51-github-ready.zip -d extracted
+
+          PROJECT_DIR=$(find extracted -name settings.gradle -printf '%h\n' | head -n 1)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Android Gradle project not found!"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project extracted to: $PROJECT_DIR"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+      - name: Build TV and Phone APKs
+        run: |
+          cd "$PROJECT_DIR"
+
+          gradle :tv:assembleDebug \
+                 :phone:assembleDebug \
+                 --no-daemon
+
+      - name: Verify APKs
+        run: |
+          cd "$PROJECT_DIR"
+
+          test -f tv/build/outputs/apk/debug/tv-debug.apk
+          test -f phone/build/outputs/apk/debug/phone-debug.apk
+
+          echo "Both APKs built successfully!"
+
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" \
+            dump badging tv/build/outputs/apk/debug/tv-debug.apk
+
+      - name: Upload APK downloads
+        uses: actions/upload-artifact@v4
+        with:
+          name: TvPad-Android-APKs
+          if-no-files-found: error
+          path: |
+            ${{ env.PROJECT_DIR }}/tv/build/outputs/apk/debug/tv-debug.apk
+            ${{ env.PROJECT_DIR }}/phone/build/outputs/apk/debug/phone-debug.apk
+          retention-days: 30
