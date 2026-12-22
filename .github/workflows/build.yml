@@ -20,149 +20,135 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Find ZIP
       - name: Find TvPad ZIP
         run: |
           ZIP="tvpad-voice-android51-github-ready.zip"
 
           if [ ! -f "$ZIP" ]; then
-            echo "ERROR: ZIP file not found!"
+            echo "ERROR: ZIP not found!"
             ls -la
             exit 1
           fi
 
-          echo "Found ZIP successfully!"
-
-      # 3. Extract ZIP
       - name: Extract Android project
         run: |
           mkdir -p extracted
+          unzip -o tvpad-voice-android51-github-ready.zip -d extracted
 
-          unzip -o tvpad-voice-android51-github-ready.zip \
-            -d extracted
-
-          PROJECT_DIR=$(find extracted \
-            -name settings.gradle \
+          PROJECT_DIR=$(find extracted -name settings.gradle \
             -printf '%h\n' | head -n 1)
 
           if [ -z "$PROJECT_DIR" ]; then
-            PROJECT_DIR=$(find extracted \
-              -name settings.gradle.kts \
-              -printf '%h\n' | head -n 1)
-          fi
-
-          if [ -z "$PROJECT_DIR" ]; then
             echo "ERROR: Gradle project not found!"
-            find extracted -maxdepth 4 -type f
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found project: $PROJECT_DIR"
 
-          echo "Project directory: $PROJECT_DIR"
-
-      # 4. Install Java
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # 5. Install Android SDK
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # Use the runner's preinstalled Android SDK.
+      # Do NOT use android-actions/setup-android@v3:
+      # it attempts to install the obsolete "tools" package.
 
-      # 6. Automatically accept licenses
+      - name: Locate Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          echo "SDK location: ${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+
       - name: Accept Android SDK licenses
         run: |
-          yes | sdkmanager --licenses || true
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+            -name sdkmanager -type f | sort -V | tail -n 1)
 
-      # 7. Install required SDK packages
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found!"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+
       - name: Install Android SDK packages
         run: |
-          sdkmanager --install \
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+            -name sdkmanager -type f | sort -V | tail -n 1)
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0"
 
-      # 8. Install Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.5'
 
-      # 9. Prepare project
-      - name: Prepare Gradle project
+      - name: Prepare Gradle
         run: |
           cd "$PROJECT_DIR"
+          chmod +x gradlew
+          ./gradlew --version
 
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-            echo "Using project Gradle wrapper"
-          else
-            echo "Using installed Gradle"
-          fi
-
-      # 10. Build APKs
       - name: Build TV and Phone APKs
         run: |
           cd "$PROJECT_DIR"
 
-          if [ -f gradlew ]; then
-            ./gradlew :tv:assembleDebug \
-                      :phone:assembleDebug \
-                      --no-daemon
-          else
-            gradle :tv:assembleDebug \
-                   :phone:assembleDebug \
-                   --no-daemon
+          ./gradlew \
+            :tv:assembleDebug \
+            :phone:assembleDebug \
+            --no-daemon
+
+      - name: Verify TV APK
+        run: |
+          APK="$PROJECT_DIR/tv/build/outputs/apk/debug/tv-debug.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "TV APK missing!"
+            find "$PROJECT_DIR" -path '*/build/outputs/apk/*'
+            exit 1
           fi
 
-      # 11. Verify APKs
-      - name: Verify APK files
+          echo "TV APK successfully generated!"
+
+      - name: Verify Phone APK
         run: |
-          cd "$PROJECT_DIR"
+          APK="$PROJECT_DIR/phone/build/outputs/apk/debug/phone-debug.apk"
 
-          echo "Checking TV APK..."
-          test -f tv/build/outputs/apk/debug/tv-debug.apk
+          if [ ! -f "$APK" ]; then
+            echo "Phone APK missing!"
+            exit 1
+          fi
 
-          echo "Checking Phone APK..."
-          test -f phone/build/outputs/apk/debug/phone-debug.apk
+          echo "Phone APK successfully generated!"
 
-          echo "Both APKs generated!"
-
-      # 12. Check Android compatibility
-      - name: Check TV APK compatibility
+      - name: Check TV Android compatibility
         run: |
-          cd "$PROJECT_DIR"
-
+          APK="$PROJECT_DIR/tv/build/outputs/apk/debug/tv-debug.apk"
           AAPT="$ANDROID_HOME/build-tools/34.0.0/aapt"
 
-          "$AAPT" dump badging \
-            tv/build/outputs/apk/debug/tv-debug.apk \
-            | tee tv-apk-info.txt
+          "$AAPT" dump badging "$APK" | tee tv-info.txt
 
-          grep -q "sdkVersion:'22'" tv-apk-info.txt \
-            || {
-              echo "WARNING: TV APK minimum SDK is not 22!"
-            }
+          if ! grep -q "sdkVersion:'21'" tv-info.txt; then
+            echo "ERROR: Unexpected TV minimum SDK!"
+            exit 1
+          fi
 
-          grep -q "armeabi-v7a" tv-apk-info.txt \
-            || {
-              echo "WARNING: ARMv7 native ABI not found!"
-            }
+          echo "TV APK minimum SDK verified: 21"
 
-      # 13. Upload APKs
       - name: Upload TvPad APKs
         uses: actions/upload-artifact@v4
         with:
           name: TvPad-Android-5.1-APKs
           path: |
-            ${{ env.PROJECT_DIR }}/tv/build/outputs/apk/debug/*.apk
-            ${{ env.PROJECT_DIR }}/phone/build/outputs/apk/debug/*.apk
+            ${{ env.PROJECT_DIR }}/tv/build/outputs/apk/debug/tv-debug.apk
+            ${{ env.PROJECT_DIR }}/phone/build/outputs/apk/debug/phone-debug.apk
           if-no-files-found: error
           retention-days: 30
